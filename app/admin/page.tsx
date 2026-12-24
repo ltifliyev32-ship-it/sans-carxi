@@ -1,0 +1,22 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { supabase } from '@/lib/supabase';
+
+type Participant = { id: number; name: string };
+export default function Admin() {
+ const router=useRouter(); const [email,setEmail]=useState(''); const [password,setPassword]=useState(''); const [user,setUser]=useState(''); const [name,setName]=useState(''); const [limit,setLimit]=useState('100'); const [people,setPeople]=useState<Participant[]>([]); const [message,setMessage]=useState(''); const [busy,setBusy]=useState(false);
+ async function load(){ if(!supabase)return; const {data:{user:u}}=await supabase.auth.getUser(); if(!u){setUser('');return;} setUser(u.id); const [p,s]=await Promise.all([supabase.from('participants').select('id,name').order('created_at'),supabase.from('wheel_settings').select('participant_limit').eq('id',true).maybeSingle()]); setPeople(p.data??[]); if(s.data)setLimit(String(s.data.participant_limit)); }
+ useEffect(()=>{load();},[]);
+ async function login(e:React.FormEvent){e.preventDefault();if(!supabase)return;setBusy(true);const {error}=await supabase.auth.signInWithPassword({email,password});setMessage(error?.message??'');await load();setBusy(false);}
+ async function add(e:React.FormEvent){e.preventDefault();if(!supabase||!name.trim())return;setBusy(true);const {error}=await supabase.rpc('add_participant',{p_name:name.trim()});setMessage(error?.message??'İştirakçı əlavə edildi.');setName('');await load();setBusy(false);}
+ async function remove(id:number){if(!supabase)return;const {error}=await supabase.from('participants').delete().eq('id',id);setMessage(error?.message??'İştirakçı silindi.');await load();}
+ async function saveLimit(){if(!supabase)return;const n=Number(limit);if(!Number.isInteger(n)||n<1){setMessage('Limit 1 və daha böyük tam ədəd olmalıdır.');return;}const {error}=await supabase.from('wheel_settings').update({participant_limit:n}).eq('id',true);setMessage(error?.message??'Limit yadda saxlanıldı.');await load();}
+ async function spin(){if(!supabase)return;setBusy(true);const {data,error}=await supabase.rpc('spin_wheel');setMessage(error?.message??`Qalib: ${data}`);await load();setBusy(false);}
+ async function logout(){if(!supabase)return;await supabase.auth.signOut();setUser('');router.refresh();}
+ return <main className="shell"><div className="container" style={{maxWidth:720}}><header className="topbar"><div className="brand">ŞANS <span>ÇARXI</span> · ADMİN</div><Link href="/" className="admin-link">← Sayta qayıt</Link></header>
+ {!supabase ? <div className="panel">Supabase bağlantı parametrləri təyin edilməyib.</div> : !user ? <section className="panel"><h1 style={{fontSize:30}}>Admin girişi</h1><p className="sub">Yalnız qeydiyyatdan keçmiş admin hesabı daxil ola bilər.</p><form className="admin-box" onSubmit={login}><input className="field" type="email" placeholder="E-poçt" value={email} onChange={e=>setEmail(e.target.value)} required/><input className="field" type="password" placeholder="Şifrə" value={password} onChange={e=>setPassword(e.target.value)} required/><button className="spin" disabled={busy}>DAXİL OL</button></form><p className="notice">{message}</p></section> : <><section className="panel"><div className="section-title">İdarə paneli <button className="secondary" onClick={logout}>Çıxış</button></div><form className="admin-box" onSubmit={add}><label className="muted">Yeni iştirakçı</label><input className="field" placeholder="Ad və soyad" value={name} onChange={e=>setName(e.target.value)} required/><button className="spin" disabled={busy}>İŞTİRAKÇI ƏLAVƏ ET</button></form><div style={{display:'flex',gap:10,marginTop:22,alignItems:'center'}}><input className="field" type="number" min="1" value={limit} onChange={e=>setLimit(e.target.value)}/><button className="secondary" onClick={saveLimit}>Limiti saxla</button></div><div className="section-title" style={{marginTop:24}}>İştirakçılar ({people.length})</div><div className="people">{people.map(p=><div className="person" key={p.id}><span>{p.name}</span><button className="danger" onClick={()=>remove(p.id)}>Sil</button></div>)}</div><button className="spin" style={{marginTop:22}} onClick={spin} disabled={busy||people.length===0}>🎯 ŞANS ÇARXINI FIRLAT</button><p className="notice" style={{marginTop:12}}>{message}</p></section></>}
+ </div></main>;
+}
