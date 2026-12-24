@@ -1,26 +1,33 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 
 type Participant = { id: number; name: string; created_at: string };
-type Winner = { id: number; participant_name: string; created_at: string };
+type Winner = { id: number; participant_name: string; created_at: string; selection_method?: string };
 
 export default function Home() {
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [winners, setWinners] = useState<Winner[]>([]);
   const [limit, setLimit] = useState(100);
   const [loading, setLoading] = useState(true);
-  const [spinning, setSpinning] = useState(false);
   const [notice, setNotice] = useState('');
-  const [latestWinner, setLatestWinner] = useState('');
   const [rotation, setRotation] = useState(0);
+  const [spinning, setSpinning] = useState(false);
+  const latestWinnerId = useRef<number | null>(null);
   const remaining = Math.max(0, limit - participants.length);
-  const wheelStyle = useMemo(() => ({ transform: `rotate(${rotation}deg)`, transition: spinning ? 'transform 4.8s cubic-bezier(.12,.72,.12,1)' : 'none' }), [rotation, spinning]);
+  const odds = participants.length ? 100 / participants.length : 0;
+  const turns = Math.min(10, Math.max(3, participants.length));
+  const wheelStyle = useMemo(() => {
+    const colors = ['#8b5cf6','#4338ca','#a78bfa','#6d28d9','#818cf8','#5b21b6','#c4b5fd','#4f46e5'];
+    const count = Math.max(1, participants.length);
+    const stops = Array.from({length:count},(_,i)=>`${colors[i%colors.length]} ${(i/count)*100}% ${((i+1)/count)*100}%`).join(',');
+    return { background: `conic-gradient(${stops})`, transform: `rotate(${rotation}deg)`, transition: spinning ? `transform ${Math.max(2.4, turns*0.65)}s cubic-bezier(.12,.72,.12,1)` : 'none' };
+  }, [participants.length, rotation, spinning, turns]);
 
   async function refresh() {
-    if (!supabase) { setNotice('Supabase parametrləri Vercel-də əlavə edilməyib.'); setLoading(false); return; }
+    if (!supabase) { setNotice('Supabase bağlantısı qurulmayıb.'); setLoading(false); return; }
     const [p, s, w] = await Promise.all([
       supabase.from('participants').select('*').order('created_at', { ascending: true }),
       supabase.from('wheel_settings').select('participant_limit').eq('id', true).maybeSingle(),
@@ -28,45 +35,46 @@ export default function Home() {
     ]);
     if (p.error) setNotice(p.error.message); else setParticipants(p.data ?? []);
     if (s.data?.participant_limit) setLimit(s.data.participant_limit);
-    if (!w.error) setWinners(w.data ?? []);
+    if (!w.error) {
+      const list = (w.data ?? []) as Winner[];
+      if (latestWinnerId.current !== null && list[0] && list[0].id !== latestWinnerId.current) {
+        const count = p.data?.length ?? participants.length;
+        const spinTurns = Math.min(10, Math.max(3, count));
+        setSpinning(true);
+        setRotation(v => v + spinTurns * 360 + Math.floor(Math.random() * 360));
+        window.setTimeout(() => setSpinning(false), Math.max(2400, spinTurns * 650));
+      }
+      if (list[0]) latestWinnerId.current = list[0].id;
+      setWinners(list);
+    }
     setLoading(false);
   }
 
   useEffect(() => {
     refresh();
     if (!supabase) return;
-    const channel = supabase.channel('public-wheel-live')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'participants' }, refresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'wheel_settings' }, refresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'winners' }, refresh)
+    const client = supabase;
+    const channel = client.channel('public-wheel-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'participants' }, () => { refresh(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'wheel_settings' }, () => { refresh(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'winners' }, () => { refresh(); })
       .subscribe();
-    return () => { supabase.removeChannel(channel); };
+    return () => { void client.removeChannel(channel); };
   }, []);
-
-  async function spin() {
-    if (!supabase || spinning || participants.length === 0) return;
-    setSpinning(true); setNotice('');
-    const { data, error } = await supabase.rpc('spin_wheel');
-    if (error) { setNotice(error.message); setSpinning(false); return; }
-    const winner = typeof data === 'string' ? data : String(data ?? '');
-    setRotation((r) => r + 1800 + Math.floor(Math.random() * 360));
-    window.setTimeout(async () => { setLatestWinner(winner); await refresh(); setSpinning(false); }, 4900);
-  }
 
   return <main className="shell"><div className="container">
     <header className="topbar"><div className="brand">ŞANS <span>ÇARXI</span></div><div className="pill">● Canlı iştirakçı siyahısı</div></header>
-    <section className="hero"><div className="eyebrow">Həyəcan burada başlayır</div><h1>Şansını <span style={{color:'#a78bfa'}}>sına!</span></h1><p className="sub">İştirakçıları izlə və qalibin kim olacağını gör.</p></section>
+    <section className="hero"><div className="eyebrow">Həyəcan burada başlayır</div><h1>Şansını <span style={{color:'#a78bfa'}}>sına!</span></h1><p className="sub">İştirakçı sayını, adları və hər kəsin qazanma ehtimalını canlı izlə.</p></section>
     <div className="layout">
       <section className="panel"><div className="wheel-wrap"><div className="pointer"/><div className="wheel" style={wheelStyle}><div className="wheel-label">ŞANS</div></div></div>
-        <button className="spin" disabled>YALNIZ ADMİN FIRLADA BİLƏR</button>
-        {latestWinner && <div className="winner" style={{marginTop:16}}><div className="muted">SON SEÇİLƏN QALİB</div><strong>🏆 {latestWinner}</strong></div>}
-        <p className="notice" style={{marginTop:12}}>{notice}</p>
+        <div className="winner" style={{marginTop:8}}><div className="muted">HƏR İŞTİRAKÇININ QAZANMA ŞANSI</div><strong>{participants.length ? `${odds.toFixed(2)}%` : '—'}</strong><div className="muted">100% ÷ {participants.length || 0} iştirakçı</div></div>
+        <div className="notice" style={{marginTop:12}}>{notice || 'Çarxı yalnız admin fırlada bilər. Nəticə seçiləndə çarx canlı fırlanacaq.'}</div>
       </section>
       <aside className="panel"><div className="stats"><div className="stat"><div className="muted">İŞTİRAKÇILAR</div><strong>{participants.length}</strong></div><div className="stat"><div className="muted">BOŞ YERLƏR</div><strong>{remaining}</strong></div></div>
         <div className="section-title">İştirakçılar <span className="muted">Limit: {limit}</span></div>
-        <div className="people">{loading ? <div className="empty">Yüklənir...</div> : participants.length ? participants.map((p,i)=><div className="person" key={p.id}><span><span className="muted">{String(i+1).padStart(2,'0')}.</span> {p.name}</span></div>) : <div className="empty">Hələ iştirakçı əlavə edilməyib.</div>}</div>
+        <div className="people">{loading ? <div className="empty">Yüklənir...</div> : participants.length ? participants.map((p,i)=><div className="person" key={p.id}><span><span className="muted">{String(i+1).padStart(2,'0')}.</span> {p.name}</span><strong style={{color:'#c4b5fd',fontSize:13}}>{odds.toFixed(2)}%</strong></div>) : <div className="empty">Hələ iştirakçı əlavə edilməyib.</div>}</div>
         <div className="section-title" style={{marginTop:24}}>Son qaliblər</div>
-        <div className="people">{winners.length ? winners.map((w)=><div className="person" key={w.id}><span>🏆 {w.participant_name}</span><span className="muted">{new Date(w.created_at).toLocaleDateString('az-AZ')}</span></div>) : <div className="empty">Qalib tarixçəsi boşdur.</div>}</div>
+        <div className="people">{winners.length ? winners.map(w=><div className="person" key={w.id}><span>🏆 {w.participant_name}{w.selection_method === 'admin-selected' ? ' · Admin seçimi' : ''}</span><span className="muted">{new Date(w.created_at).toLocaleDateString('az-AZ')}</span></div>) : <div className="empty">Qalib tarixçəsi boşdur.</div>}</div>
       </aside>
     </div>
     <footer style={{display:'flex',justifyContent:'space-between',marginTop:24}}><span className="muted">Şans Çarxı · Əyləncə məqsədlidir</span><Link className="admin-link" href="/admin">Admin girişi</Link></footer>
